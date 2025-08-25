@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>海浪波前折射模擬器</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', 'Noto Sans TC', sans-serif;
+            overscroll-behavior: none;
+        }
+        .control-panel label {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 0.5rem;
+            font-size: 0.875rem;
+            color: #d1d5db; /* gray-300 */
+        }
+        .control-panel input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 100%;
+            height: 4px;
+            background: #4b5563; /* gray-600 */
+            border-radius: 2px;
+            outline: none;
+            opacity: 0.7;
+            transition: opacity .2s;
+        }
+        .control-panel input[type="range"]:hover {
+            opacity: 1;
+        }
+        .control-panel input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 16px;
+            height: 16px;
+            background: #60a5fa; /* blue-400 */
+            cursor: pointer;
+            border-radius: 50%;
+        }
+        .control-panel input[type="range"]::-moz-range-thumb {
+            width: 16px;
+            height: 16px;
+            background: #60a5fa; /* blue-400 */
+            cursor: pointer;
+            border-radius: 50%;
+        }
+        .control-panel fieldset {
+            border: 1px solid #4b5563; /* gray-600 */
+            border-radius: 0.5rem;
+            padding: 1rem;
+            margin-top: 1rem;
+            position: relative;
+        }
+        .control-panel legend {
+            padding: 0 0.5rem;
+            color: #9ca3af; /* gray-400 */
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white flex flex-col md:flex-row h-screen overflow-hidden">
+
+    <!-- Canvas for animation -->
+    <main class="flex-grow h-full w-full md:w-2/3 relative">
+        <canvas id="waveCanvas" class="w-full h-full"></canvas>
+    </main>
+
+    <!-- Control Panel -->
+    <aside class="w-full md:w-1/3 bg-gray-800 p-4 lg:p-6 overflow-y-auto control-panel h-full shadow-lg border-l border-gray-700">
+        <h1 class="text-xl lg:text-2xl font-bold mb-4 text-blue-300">波浪參數設定</h1>
+        
+        <!-- Wave Controls -->
+        <div class="space-y-4 mb-6">
+            <div>
+                <label for="angle">
+                    <span>初始入射角 (°)</span>
+                    <span id="angleValue" class="font-mono text-blue-300">90</span>
+                </label>
+                <input type="range" id="angle" min="1" max="179" value="90">
+            </div>
+            <div>
+                <label for="speed">
+                    <span>初始速度</span>
+                    <span id="speedValue" class="font-mono text-blue-300">2.0</span>
+                </label>
+                <input type="range" id="speed" min="0.5" max="5" value="2" step="0.1">
+            </div>
+            <div>
+                <label for="width">
+                    <span>波前寬度</span>
+                    <span id="widthValue" class="font-mono text-blue-300">400</span>
+                </label>
+                <input type="range" id="width" min="50" max="1000" value="400" step="10">
+            </div>
+        </div>
+
+        <h2 class="text-lg lg:text-xl font-bold mt-8 mb-4 text-yellow-300">海底地形設定</h2>
+        <p class="text-sm text-gray-400 mb-4">調整等深線的位置、角度與深度變化率。深度因子 > 1.0 表示水變深（加速），< 1.0 表示水變淺（減速）。</p>
+
+        <!-- Dynamic Boundary Controls Container -->
+        <div id="boundaryControls" class="space-y-2">
+            <!-- Boundary templates will be added here by JS -->
+        </div>
+        
+        <div class="mt-6">
+            <button id="addBoundaryBtn" class="w-full bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-4 rounded transition-colors">
+                新增地形線
+            </button>
+        </div>
+
+    </aside>
+
+    <script>
+        // --- DOM Element References ---
+        const canvas = document.getElementById('waveCanvas');
+        const ctx = canvas.getContext('2d');
+        const boundaryControlsContainer = document.getElementById('boundaryControls');
+
+        const controls = {
+            angle: document.getElementById('angle'),
+            speed: document.getElementById('speed'),
+            width: document.getElementById('width'),
+            angleValue: document.getElementById('angleValue'),
+            speedValue: document.getElementById('speedValue'),
+            widthValue: document.getElementById('widthValue'),
+            addBoundaryBtn: document.getElementById('addBoundaryBtn'),
+        };
+
+        // --- Simulation State ---
+        let animationFrameId;
+        let wavefronts = [];
+        let boundaries = [];
+        let frameCount = 0;
+        let boundaryCounter = 0;
+        const SPAWN_INTERVAL = 40;
+
+        // --- Default Settings ---
+        const initialBoundaryData = [
+            { yPercent: 75, factor: 0.7, angle: 0 },
+            { yPercent: 50, factor: 1.4, angle: 0 },
+            { yPercent: 25, factor: 0.8, angle: 0 },
+        ];
+
+        // --- Classes ---
+        class WaveSegment {
+            constructor(x, y, angle, speed) {
+                this.x = x;
+                this.y = y;
+                this.prevX = x;
+                this.prevY = y;
+                this.angle = angle;
+                this.speed = speed;
+            }
+
+            update() {
+                this.prevX = this.x;
+                this.prevY = this.y;
+                const vx = this.speed * Math.cos(this.angle);
+                const vy = this.speed * -Math.sin(this.angle);
+                this.x += vx;
+                this.y += vy;
+                this.checkBoundaryCrossing();
+            }
+
+            checkBoundaryCrossing() {
+                for (const boundary of boundaries) {
+                    const d_prev = (this.prevX - boundary.center.x) * boundary.normal.x + (this.prevY - boundary.center.y) * boundary.normal.y;
+                    const d_curr = (this.x - boundary.center.x) * boundary.normal.x + (this.y - boundary.center.y) * boundary.normal.y;
+                    if (d_prev * d_curr <= 0) {
+                        this.handleInteraction(boundary);
+                        break;
+                    }
+                }
+            }
+
+            handleInteraction(boundary) {
+                const v_in = { x: this.speed * Math.cos(this.angle), y: this.speed * -Math.sin(this.angle) };
+                const n_original = boundary.normal;
+                
+                let n_calc = { ...n_original };
+                const dot_vn_original = v_in.x * n_original.x + v_in.y * n_original.y;
+                if (dot_vn_original > 0) {
+                    n_calc.x = -n_original.x;
+                    n_calc.y = -n_original.y;
+                }
+
+                const dot_vn_calc = v_in.x * n_calc.x + v_in.y * n_calc.y;
+                
+                // The normal defines "above" (normal side) and "below" (opposite side).
+                // factor = v_above / v_below.
+                // We determine if we are moving from below to above, or above to below.
+                const isMovingToNormalSide = dot_vn_original > 0;
+                
+                // [CRITICAL FIX] The ratio of refractive indices (n1/n2) is v2/v1.
+                // If moving from "below" (v1) to "above" (v2), the ratio is factor.
+                // If moving from "above" (v1) to "below" (v2), the ratio is 1/factor.
+                const r_refract = isMovingToNormalSide ? boundary.factor : (1.0 / boundary.factor);
+                const v2 = this.speed * r_refract;
+
+                // TIR check (only when entering a faster medium, i.e., r_refract > 1.0)
+                if (r_refract > 1.0) {
+                    const r_tir = 1.0 / r_refract; // r for TIR formula is n2/n1 = v1/v2
+                    const c1_sq = (dot_vn_calc * dot_vn_calc) / (this.speed * this.speed);
+                    const discriminant = 1.0 - r_tir * r_tir * (1.0 - c1_sq);
+
+                    if (discriminant < 0) {
+                        const v_refl = { x: v_in.x - 2 * dot_vn_calc * n_calc.x, y: v_in.y - 2 * dot_vn_calc * n_calc.y };
+                        this.angle = Math.atan2(-v_refl.y, v_refl.x);
+                        const d_curr = (this.x - boundary.center.x) * n_original.x + (this.y - boundary.center.y) * n_original.y;
+                        this.x -= d_curr * n_original.x;
+                        this.y -= d_curr * n_original.y;
+                        return;
+                    }
+                }
+
+                // --- Standard Refraction (Vector Form) ---
+                const v_in_norm = { x: v_in.x / this.speed, y: v_in.y / this.speed };
+                const c1 = -(v_in_norm.x * n_calc.x + v_in_norm.y * n_calc.y);
+                const c2_sq = 1 - r_refract * r_refract * (1 - c1 * c1);
+                
+                if (c2_sq < 0) return;
+                const c2 = Math.sqrt(c2_sq);
+
+                const t = {
+                    x: r_refract * v_in_norm.x + (r_refract * c1 - c2) * n_calc.x,
+                    y: r_refract * v_in_norm.y + (r_refract * c1 - c2) * n_calc.y
+                };
+                
+                const v_out = { x: v2 * t.x, y: v2 * t.y };
+                this.speed = v2;
+                this.angle = Math.atan2(-v_out.y, v_out.x);
+            }
+        }
+
+        // --- UI and Control Functions ---
+
+        function createBoundaryElement(data = {}) {
+            boundaryCounter++;
+            const { yPercent = 50, angle = 0, factor = 1.0 } = data;
+
+            const fieldset = document.createElement('fieldset');
+            fieldset.innerHTML = `
+                <legend>地形線 ${boundaryCounter}</legend>
+                <div>
+                    <label>
+                        <span>位置 (Y軸)</span>
+                        <span class="value-display font-mono text-yellow-300">${yPercent}%</span>
+                    </label>
+                    <input type="range" class="boundary-control boundary-y" min="1" max="99" value="${yPercent}">
+                </div>
+                <div class="mt-4">
+                    <label>
+                        <span>角度 (°)</span>
+                        <span class="value-display font-mono text-yellow-300">${angle}</span>
+                    </label>
+                    <input type="range" class="boundary-control boundary-angle" min="-45" max="45" value="${angle}">
+                </div>
+                <div class="mt-4">
+                    <label>
+                        <span>深度因子</span>
+                        <span class="value-display font-mono text-yellow-300">${parseFloat(factor).toFixed(2)}</span>
+                    </label>
+                    <input type="range" class="boundary-control boundary-factor" min="0.2" max="1.8" value="${factor}" step="0.05">
+                </div>
+                <div class="mt-4 text-right">
+                    <button class="delete-boundary-btn bg-red-600 hover:bg-red-700 text-white text-xs font-bold py-1 px-3 rounded transition-colors">刪除</button>
+                </div>
+            `;
+            boundaryControlsContainer.appendChild(fieldset);
+        }
+
+        function setupEventListeners() {
+            // General controls
+            ['angle', 'speed', 'width'].forEach(id => {
+                controls[id].addEventListener('input', () => {
+                    controls[`${id}Value`].textContent = controls[id].value;
+                    restartSimulation();
+                });
+            });
+
+            // Add boundary button
+            controls.addBoundaryBtn.addEventListener('click', () => {
+                createBoundaryElement();
+                restartSimulation();
+            });
+
+            // Event delegation for dynamic boundary controls
+            boundaryControlsContainer.addEventListener('input', e => {
+                if (e.target.classList.contains('boundary-control')) {
+                    const labelSpan = e.target.previousElementSibling.querySelector('.value-display');
+                    let value = parseFloat(e.target.value);
+                    if (e.target.classList.contains('boundary-y')) {
+                        labelSpan.textContent = `${value}%`;
+                    } else if (e.target.classList.contains('boundary-factor')) {
+                        labelSpan.textContent = value.toFixed(2);
+                    } else {
+                        labelSpan.textContent = value;
+                    }
+                    restartSimulation();
+                }
+            });
+
+            // Event delegation for delete buttons
+            boundaryControlsContainer.addEventListener('click', e => {
+                if (e.target.classList.contains('delete-boundary-btn')) {
+                    e.target.closest('fieldset').remove();
+                    restartSimulation();
+                }
+            });
+        }
+
+        // --- Core Simulation Functions ---
+
+        function setup() {
+            const dpr = window.devicePixelRatio || 1;
+            const rect = canvas.getBoundingClientRect();
+            canvas.width = rect.width * dpr;
+            canvas.height = rect.height * dpr;
+            ctx.scale(dpr, dpr);
+            
+            window.addEventListener('resize', () => {
+                setup();
+                restartSimulation();
+            });
+
+            // Initial population of controls
+            boundaryControlsContainer.innerHTML = '';
+            boundaryCounter = 0;
+            initialBoundaryData.forEach(createBoundaryElement);
+            
+            restartSimulation();
+        }
+
+        function init() {
+            const boundaryData = [];
+            document.querySelectorAll('#boundaryControls fieldset').forEach(fieldset => {
+                boundaryData.push({
+                    yPercent: parseFloat(fieldset.querySelector('.boundary-y').value),
+                    angle: parseFloat(fieldset.querySelector('.boundary-angle').value),
+                    factor: parseFloat(fieldset.querySelector('.boundary-factor').value),
+                });
+            });
+
+            wavefronts = [];
+            boundaries = [];
+            frameCount = 0;
+
+            const canvasHeight = canvas.clientHeight;
+            const canvasWidth = canvas.clientWidth;
+            boundaryData.forEach(bd => {
+                const angleRad = bd.angle * Math.PI / 180;
+                boundaries.push({
+                    center: { x: canvasWidth / 2, y: canvasHeight * (1 - bd.yPercent / 100) },
+                    angleRad: angleRad,
+                    factor: bd.factor,
+                    normal: { x: Math.sin(angleRad), y: -Math.cos(angleRad) }
+                });
+            });
+            
+            boundaries.sort((a, b) => b.center.y - a.center.y);
+        }
+
+        function spawnWavefront() {
+            const segments = [];
+            const numSegments = 100;
+            const angleRad = parseFloat(controls.angle.value) * Math.PI / 180;
+            const width = parseFloat(controls.width.value);
+            const speed = parseFloat(controls.speed.value);
+            
+            const centerX = canvas.clientWidth / 2;
+            const startY = canvas.clientHeight + 20;
+            const dx = Math.sin(angleRad) * width / 2;
+            const dy = Math.cos(angleRad) * width / 2;
+            const startX = centerX - dx;
+            const endX = centerX + dx;
+            const startY_offset = startY - dy;
+            const endY_offset = startY + dy;
+
+            for (let i = 0; i <= numSegments; i++) {
+                const t = i / numSegments;
+                const x = startX + (endX - startX) * t;
+                const y = startY_offset + (endY_offset - startY_offset) * t;
+                segments.push(new WaveSegment(x, y, angleRad, speed));
+            }
+            wavefronts.push({ segments });
+        }
+
+        function animate() {
+            animationFrameId = requestAnimationFrame(animate);
+            ctx.fillStyle = '#0c1424';
+            ctx.fillRect(0, 0, canvas.clientWidth, canvas.clientHeight);
+
+            if (frameCount % SPAWN_INTERVAL === 0) {
+                spawnWavefront();
+            }
+            frameCount++;
+
+            ctx.strokeStyle = 'rgba(252, 211, 77, 0.5)';
+            ctx.lineWidth = 2;
+            ctx.setLineDash([10, 5]);
+            boundaries.forEach(b => {
+                const len = canvas.clientWidth * 1.5;
+                const dx = Math.cos(b.angleRad) * len / 2;
+                const dy = Math.sin(b.angleRad) * len / 2;
+                ctx.beginPath();
+                ctx.moveTo(b.center.x - dx, b.center.y - dy);
+                ctx.lineTo(b.center.x + dx, b.center.y + dy);
+                ctx.stroke();
+            });
+            ctx.setLineDash([]);
+
+            ctx.strokeStyle = '#60a5fa';
+            ctx.lineWidth = 2;
+            
+            let activeWavefronts = [];
+            for (const wf of wavefronts) {
+                ctx.beginPath();
+                let firstSegment = true;
+                for (const segment of wf.segments) {
+                    segment.update();
+                    if (firstSegment) {
+                        ctx.moveTo(segment.x, segment.y);
+                        firstSegment = false;
+                    } else {
+                        ctx.lineTo(segment.x, segment.y);
+                    }
+                }
+                ctx.stroke();
+                
+                const isVisible = wf.segments.some(s => s.y > -20 && s.y < canvas.clientHeight + 40);
+                if (isVisible) {
+                    activeWavefronts.push(wf);
+                }
+            }
+            wavefronts = activeWavefronts;
+        }
+
+        function restartSimulation() {
+            if (animationFrameId) {
+                cancelAnimationFrame(animationFrameId);
+            }
+            init();
+            animate();
+        }
+
+        // --- Entry Point ---
+        window.onload = () => {
+            setupEventListeners();
+            setup();
+        };
+
+    </script>
+</body>
+</html>
